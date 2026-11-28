@@ -8,6 +8,10 @@ from kraken_futures import KrakenClient
 from live_budget import KEY, configure_live_budget
 from strategy import BAR
 
+def row(kind, old, new, label="flex", asset="USD", id=2):
+    return {"info": kind, "old_balance": old, "new_balance": new,
+            "margin_account": label, "asset": asset, "id": id}
+
 class LiveBudgetTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
@@ -16,39 +20,41 @@ class LiveBudgetTests(unittest.TestCase):
         self.api = Mock(spec=KrakenClient)
         self.api.position.return_value = D(0), D(0)
         self.api.open_orders.return_value = []
-        self.api.balances.return_value = D("17.51"), D("17.51")
-        self.fx = Mock(return_value=(D("18.04"), D("5.543"), "2026-11-27"))
+        env = patch.dict("os.environ", {"KRYPTON_KRAKEN_LEDGER_ACCOUNT": "flex"})
+        env.start()
+        self.addCleanup(env.stop)
+        mock = patch("live_budget.snapshot", return_value=("uid", 1, D("17.51"), D(0), D("17.51"), []))
+        self.snapshot = mock.start()
+        self.addCleanup(mock.stop)
 
-    def test_allocate_actual_wallet_below_cap_and_persist(self):
-        configure_live_budget(self.api, self.state, self.fx)
+    def test_allocate_actual_wallet_and_persist(self):
+        configure_live_budget(self.api, self.state)
         restored = State(self.db)
         self.assertEqual(restored.data[KEY]["initial_usd"], "17.51")
         self.assertEqual(restored.data["peak"], "17.51")
-        configure_live_budget(self.api, restored, self.fx)
-        self.fx.assert_called_once()
+        configure_live_budget(self.api, restored)
+        self.snapshot.assert_called_once()
 
-    def test_reject_excess_initial_balance(self):
-        self.api.balances.return_value = D("19"), D("19")
-        with self.assertRaises(RuntimeError):
-            configure_live_budget(self.api, self.state, self.fx)
-        self.assertNotIn(KEY, self.state.data)
+    def test_initial_balance_has_no_fixed_ceiling(self):
+        self.snapshot.return_value = ("uid", 1, D("10000"), D(0), D("10000"), [])
+        configure_live_budget(self.api, self.state)
+        self.assertEqual(self.state.data[KEY]["initial_usd"], "10000")
 
     def test_reject_existing_order(self):
         self.api.open_orders.return_value = [{}]
         with self.assertRaises(RuntimeError):
-            configure_live_budget(self.api, self.state, self.fx)
+            configure_live_budget(self.api, self.state)
 
     def test_reject_unfunded_or_partly_locked_wallet(self):
         for wallet, free in [("0", "0"), ("17.51", "10")]:
-            self.api.balances.return_value = D(wallet), D(free)
+            self.snapshot.return_value = ("uid", 1, D(wallet), D(0), D(free), [])
             with self.assertRaises(RuntimeError):
-                configure_live_budget(self.api, self.state, self.fx)
+                configure_live_budget(self.api, self.state)
 
-    def assert_entry_size(self, wallet, available, module, expected, peak=None):
-        configure_live_budget(self.api, self.state, self.fx)
-        if peak is not None:
-            self.state.data["peak"] = peak
-        self.api.balances.return_value = D(wallet), D(available)
+    def assert_entry_size(self, wallet, available, module, expected):
+        configure_live_budget(self.api, self.state)
+        self.snapshot.return_value = ("uid", 2, D(wallet), D(0), D(available),
+                                      [row("futures trade", "17.51", wallet)])
         self.api.now.return_value = BAR + 1000
         self.api.protections.return_value = []
         self.api.bar_open.return_value = D("10000")
@@ -77,7 +83,7 @@ class LiveBudgetTests(unittest.TestCase):
         self.assert_entry_size("40", "5", "candle", ".0009")
 
     def test_live_state_not_reusable_as_demo(self):
-        configure_live_budget(self.api, self.state, self.fx)
+        configure_live_budget(self.api, self.state)
         with self.assertRaises(RuntimeError):
             startup(self.api, self.state, "KSL2", demo_100_brl=True)
 
