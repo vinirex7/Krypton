@@ -101,3 +101,28 @@ class LiveProtectionTests(unittest.TestCase):
             self.runner.protect(self.trade, self.amount, self.price, 0, [old])
         self.api.close_position.assert_called_once_with("0.0001", long=False)
         self.api.cancel.assert_not_called()
+
+    def test_restart_with_resting_stop_does_not_resubmit_entry(self):
+        self.state.data.update(trade={"id": "KSL2-0", "bar": 0, "module": "candle",
+                                      "atr": "100", "qty": "0.0001", "confirmed": True},
+                               seen=0, peak="17.51")
+        self.api.now.return_value = 1000
+        self.api.position.return_value = self.amount, self.price
+        self.api.protections.return_value = [
+            {"clientAlgoId": "KSL2-0-s", "orderType": "STOP_MARKET", "side": "BUY",
+             "triggerPrice": "60250", "quantity": "0.0001", "algoId": "existing"}]
+        self.runner.tick()
+        self.api.protect_position.assert_not_called()
+        self.api.open_position.assert_not_called()
+        self.api.close_position.assert_not_called()
+
+    def test_long_stop_uses_sell_side(self):
+        trade = {"id": "KSL2-L-0", "bar": 0, "module": "long_breakout", "atr": "100"}
+        def snapshot():
+            args = self.api.protect_position.call_args.args
+            return [{"clientAlgoId": args[2], "orderType": args[0], "side": "SELL",
+                     "triggerPrice": args[1], "quantity": args[3], "algoId": "new"}]
+        self.api.protections.side_effect = snapshot
+        self.runner.protect(trade, D(".0001"), self.price, 0, [])
+        self.assertEqual(self.api.protect_position.call_count, 2)
+        self.api.close_position.assert_not_called()
