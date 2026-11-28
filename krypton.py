@@ -16,7 +16,7 @@ import pandas as pd
 
 from binance_usdm import Client, SYMBOL
 from demo_budget import configure_budget
-from live_budget import KEY as LIVE_BUDGET, configure_live_budget
+from live_budget import KEY as LIVE_BUDGET, LEGACY_KEY, configure_live_budget, record_live_equity
 from exchange_errors import ExchangeError
 from kraken_futures import KrakenClient, CONTRACT
 from strategy import BAR, D, quantity, due, select_entry, exits, floor_step, indicators
@@ -129,6 +129,8 @@ class Runner:
                     self.api.cancel(old)
 
     def record_equity(self, amount, sale, bar):
+        if LIVE_BUDGET in self.state.data:
+            return record_live_equity(self.api, self.state, amount, sale, bar)
         wallet, available = self.api.balances()
         if "demo_100_brl" in self.state.data:
             # Use only the allocated cash plus this dedicated wallet's P&L.
@@ -266,7 +268,7 @@ def startup(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=Fal
         if demo_100_brl or strategy != "KSL2" or not isinstance(api, KrakenClient):
             raise RuntimeError("Live budget requires Kraken KSL2")
         configure_live_budget(api, state)
-    elif LIVE_BUDGET in state.data:
+    elif LIVE_BUDGET in state.data or LEGACY_KEY in state.data:
         raise RuntimeError("Production allocation cannot be reused in another mode")
     elif demo_100_brl:
         configure_budget(api, state)
