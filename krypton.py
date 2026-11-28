@@ -16,6 +16,7 @@ import pandas as pd
 
 from binance_usdm import Client, SYMBOL
 from demo_budget import configure_budget
+from live_budget import KEY as LIVE_BUDGET, configure_live_budget, sizing_cap
 from exchange_errors import ExchangeError
 from kraken_futures import KrakenClient, CONTRACT
 from strategy import BAR, D, quantity, due, select_entry, exits, floor_step, indicators
@@ -93,15 +94,35 @@ class Runner:
             existing = [o for o in owned if o["orderType"] == kind]
             matched = [o for o in existing if D(o["triggerPrice"]) == level
                        and (o.get("closePosition") in ("true", True) or D(o["quantity"]) == abs(amount))]
+            live_candidate = LIVE_BUDGET in self.state.data
+            if live_candidate:
+                side = "SELL" if amount > 0 else "BUY"
+                matched = [o for o in matched if o.get("side") == side]
             if not matched:
                 # Keep the old protection until the exchange accepts its replacement.
                 try:
                     token = hashlib.sha256(f"{bar}:{kind}:{level}:{amount}".encode()).hexdigest()[:10]
-                    self.api.protect_position(kind, num(level), f"{trade['id']}-{suffix}{token}",
+                    client_id = f"{trade['id']}-{suffix}{token}"
+                    self.api.protect_position(kind, num(level), client_id,
                                            num(abs(amount)), close_all=trade["module"] != "squeeze", long=amount > 0)
-                except PROTECTION_ERRORS as exc:
-                    if (isinstance(exc, ExchangeError) and exc.crossed) or (kind == "STOP_MARKET" and not existing):
+                    if live_candidate:
+                        # Require the accepted order to appear in the exchange's reduce-only order snapshot.
+                        confirmed = [o for o in self.api.protections()
+                                     if o["clientAlgoId"] == client_id and o["orderType"] == kind
+                                     and o.get("side") == side and D(o["triggerPrice"]) == level
+                                     and D(o["quantity"]) == abs(amount)]
+                        if not confirmed:
+                            raise RuntimeError("New protective order not independently confirmed")
+                except (PROTECTION_ERRORS + (RuntimeError,)) as exc:
+                    adequate = existing
+                    if live_candidate:
+                        adequate = [o for o in existing if o.get("side") == side
+                                    and D(o["quantity"]) == abs(amount)]
+                    if (isinstance(exc, ExchangeError) and exc.crossed) or (kind == "STOP_MARKET" and not adequate):
                         self.flatten(amount, "protective trigger crossed or initial stop unconfirmed")
+                    if live_candidate and isinstance(exc, RuntimeError):
+                        # A deferred cycle reconciles the actual position before any new entry.
+                        raise ValueError("Protective order verification deferred") from exc
                     raise
             for old in existing:
                 if not matched or old["algoId"] != matched[0]["algoId"]:
@@ -138,6 +159,13 @@ class Runner:
                for o in orders):
             raise RuntimeError("Unexpected BTC conditional order")
         if trade and not trade["confirmed"]:
+            if amount and LIVE_BUDGET in state:
+                if abs(amount) > D(trade["qty"]):
+                    raise RuntimeError("Unexpected quantity while reconciling entry")
+                self.protect(trade, amount, sale, bar, orders)
+                # Refresh snapshots before reconciling order history; protection may have fired.
+                amount, sale = self.api.position()
+                orders = self.api.protections()
             # Query the original order after crashes or ambiguous network responses.
             if amount and not orders:
                 if abs(amount) > D(trade["qty"]):
@@ -201,6 +229,8 @@ class Runner:
         price = self.api.price()
         long = module == "long_breakout"
         size = quantity(equity, peak, price, atr, D(".01") if long else D(".03"))
+        scale, available = sizing_cap(self.state, equity, available)
+        size *= scale
         # Cap by available margin and reserve execution fees.
         market = self.rules["MARKET_LOT_SIZE"]
         lot = self.rules["LOT_SIZE"]
@@ -231,10 +261,16 @@ class Runner:
         LOG.info("Entry %s %s %s", trade["id"], module, order["status"])
 
 
-def startup(api, state, strategy="KSO1316", demo_100_brl=False):
+def startup(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=False):
     api.now()
     api.validate_account()
-    if demo_100_brl:
+    if live_100_brl:
+        if demo_100_brl or strategy != "KSL2" or not isinstance(api, KrakenClient):
+            raise RuntimeError("Live budget requires Kraken KSL2")
+        configure_live_budget(api, state)
+    elif LIVE_BUDGET in state.data:
+        raise RuntimeError("Production allocation cannot be reused in another mode")
+    elif demo_100_brl:
         configure_budget(api, state)
     elif "demo_100_brl" in state.data:
         raise RuntimeError("Estado reservado ao teste KSL2 de R$ 100")
