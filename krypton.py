@@ -16,7 +16,7 @@ import pandas as pd
 
 from binance_usdm import Client, SYMBOL
 from demo_budget import configure_budget
-from live_budget import KEY as LIVE_BUDGET, configure_live_budget, sizing_cap
+from live_budget import KEY as LIVE_BUDGET, configure_live_budget
 from exchange_errors import ExchangeError
 from kraken_futures import KrakenClient, CONTRACT
 from strategy import BAR, D, quantity, due, select_entry, exits, floor_step, indicators
@@ -229,8 +229,6 @@ class Runner:
         price = self.api.price()
         long = module == "long_breakout"
         size = quantity(equity, peak, price, atr, D(".01") if long else D(".03"))
-        scale, available = sizing_cap(self.state, equity, available)
-        size *= scale
         # Cap by available margin and reserve execution fees.
         market = self.rules["MARKET_LOT_SIZE"]
         lot = self.rules["LOT_SIZE"]
