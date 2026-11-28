@@ -2,7 +2,6 @@
 import os
 from decimal import Decimal
 from kraken_futures import KrakenClient, CONTRACT
-from demo_budget import initial_budget
 
 D = Decimal
 
@@ -12,7 +11,7 @@ class ReadOnlyKraken(KrakenClient):
             raise RuntimeError("Preflight forbids non-GET requests")
         return super().request(method, path, **kwargs)
 
-def check(api, budget_fn=initial_budget):
+def check(api):
     permissions = api.request("GET", "/api/auth/v1/api-keys/v3/check",
                               private=True)["permissions"]
     if permissions.get("general") != "FULL_ACCESS" or permissions.get("transfer") != "NO_ACCESS":
@@ -23,16 +22,12 @@ def check(api, budget_fn=initial_budget):
     wallet, free = api.balances()
     if api.position()[0] or api.open_orders():
         raise RuntimeError("Dedicated wallet must be flat with no open orders")
-    budget, rate, day = budget_fn()
     lot = max(D(rules["LOT_SIZE"]["minQty"]), D(rules["MARKET_LOT_SIZE"]["minQty"]))
     notional = max(lot * price, D(rules["MIN_NOTIONAL"]["notional"]))
-    usable = min(wallet, free, budget)
+    usable = min(wallet, free)
     return {"contract": CONTRACT, "price_usd": price, "lot_btc": lot,
             "min_notional_usd": notional, "min_margin_2x_usd": notional / 2,
-            "budget_usd": budget, "fx_brl_per_usd": rate, "fx_date": day,
             "wallet_usd": wallet, "available_usd": free,
-            "wallet_within_initial_cap": D(0) <= wallet <= budget,
-            "minimum_fits_budget": notional <= budget * D("1.99"),
             "minimum_fits_available_margin": notional <= usable * D("1.99"),
             "wallet_funded": wallet > 0 and free > 0}
 
