@@ -1,4 +1,4 @@
-"""Conservative initial allocation for the candidate KSL2 production runner."""
+"""Initial allocation for the candidate KSL2 production runner."""
 from decimal import Decimal as D
 from demo_budget import initial_budget
 
@@ -25,12 +25,3 @@ def configure_live_budget(api, state, budget_fn=initial_budget):
                        "brl_per_usd": str(rate), "fx_date": day}
     state.data["peak"] = str(wallet)
     state.save()
-
-def sizing_cap(state, equity, available):
-    """Never increase entry sizing above initial funded capital, even after gains/deposits."""
-    if KEY not in state.data:
-        return D(1), available
-    initial = D(state.data[KEY]["initial_usd"])
-    if equity <= 0 or not equity.is_finite() or not available.is_finite():
-        raise ValueError("Invalid live equity/margin")
-    return min(D(1), initial / equity), max(D(0), min(available, equity, initial))
