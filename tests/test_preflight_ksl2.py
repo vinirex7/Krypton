@@ -13,34 +13,32 @@ class PreflightTests(unittest.TestCase):
         self.api.balances.return_value = D("18"), D("18")
         self.api.position.return_value = D(0), D(0)
         self.api.open_orders.return_value = []
-        self.budget = lambda: (D("18"), D("5.55"), "2026-11-28")
 
-    def test_minimum_and_cap(self):
-        r = check(self.api, self.budget)
+    def test_minimum_and_margin(self):
+        r = check(self.api)
         self.assertEqual(r["min_notional_usd"], D("10"))
         self.assertEqual(r["min_margin_2x_usd"], D("5"))
-        self.assertTrue(r["wallet_within_initial_cap"])
         self.assertTrue(r["minimum_fits_available_margin"])
 
-    def test_overfunding_is_reported(self):
+    def test_higher_balance_is_allowed(self):
         self.api.balances.return_value = D("100"), D("100")
-        self.assertFalse(check(self.api, self.budget)["wallet_within_initial_cap"])
+        self.assertTrue(check(self.api)["minimum_fits_available_margin"])
 
     def test_unfunded_wallet_is_reported(self):
         self.api.balances.return_value = D(0), D(0)
-        r = check(self.api, self.budget)
+        r = check(self.api)
         self.assertFalse(r["wallet_funded"])
         self.assertFalse(r["minimum_fits_available_margin"])
 
     def test_withdrawal_permission_rejected(self):
         self.api.request.return_value["permissions"]["transfer"] = "FULL_ACCESS"
         with self.assertRaises(RuntimeError):
-            check(self.api, self.budget)
+            check(self.api)
 
     def test_existing_order_rejected(self):
         self.api.open_orders.return_value = [{}]
         with self.assertRaises(RuntimeError):
-            check(self.api, self.budget)
+            check(self.api)
 
     def test_write_request_blocked(self):
         api = ReadOnlyKraken("live")
