@@ -1,11 +1,12 @@
 import sqlite3
 import unittest
 from decimal import Decimal as D
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from krypton import Runner, State, startup
 from kraken_futures import KrakenClient
-from live_budget import KEY, configure_live_budget, sizing_cap
+from live_budget import KEY, configure_live_budget
+from strategy import BAR
 
 class LiveBudgetTests(unittest.TestCase):
     def setUp(self):
@@ -43,15 +44,37 @@ class LiveBudgetTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 configure_live_budget(self.api, self.state, self.fx)
 
-    def test_sizing_cannot_increase_after_balance_increase(self):
+    def assert_entry_size(self, wallet, available, module, expected, peak=None):
         configure_live_budget(self.api, self.state, self.fx)
-        scale, free = sizing_cap(self.state, D("40"), D("40"))
-        self.assertEqual(scale * D("40"), D("17.51"))
-        self.assertEqual(free, D("17.51"))
+        if peak is not None:
+            self.state.data["peak"] = peak
+        self.api.balances.return_value = D(wallet), D(available)
+        self.api.now.return_value = BAR + 1000
+        self.api.protections.return_value = []
+        self.api.bar_open.return_value = D("10000")
+        self.api.price.return_value = D("10000")
+        lot = {"stepSize": D(".0001"), "minQty": D(".0001"), "maxQty": D("100")}
+        self.api.filters.return_value = {"LOT_SIZE": lot, "MARKET_LOT_SIZE": lot,
+                                       "MIN_NOTIONAL": {"notional": D(0)}}
+        self.api.open_position.return_value = {"status": "NEW"}
+        runner = Runner(self.api, self.state, "KSL2")
+        runner.market = Mock(return_value=(None, None))
+        with patch("krypton.select_entry", return_value=(module, D("100"))):
+            runner.tick()
+        self.assertEqual(D(self.api.open_position.call_args.args[0]), D(expected))
+        self.assertEqual(self.state.data[KEY]["initial_usd"], "17.51")
 
-    def test_losses_reduce_cap(self):
-        configure_live_budget(self.api, self.state, self.fx)
-        self.assertEqual(sizing_cap(self.state, D("12"), D("10")), (D(1), D("10")))
+    def test_long_reinvests_gains_above_initial_allocation(self):
+        self.assert_entry_size("40", "40", "long_breakout", ".0016")
+
+    def test_short_reinvests_gains_above_initial_allocation(self):
+        self.assert_entry_size("40", "40", "candle", ".0048")
+
+    def test_losses_and_drawdown_reduce_size(self):
+        self.assert_entry_size("12", "10", "long_breakout", ".0001")
+
+    def test_available_margin_still_caps_size(self):
+        self.assert_entry_size("40", "5", "candle", ".0009")
 
     def test_live_state_not_reusable_as_demo(self):
         configure_live_budget(self.api, self.state, self.fx)
