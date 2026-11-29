@@ -81,7 +81,7 @@ def main():
             errors += 1
         else:
             print(f"OK — {name}")
-    print("Somente leitura. O diagnóstico não habilita a execução de ordens.")
+    print("Somente leitura. Nenhuma ordem enviada. A execução live requer --enable-live.")
     return int(bool(errors))
 
 

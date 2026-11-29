@@ -44,7 +44,7 @@ def main():
     print("Authentication and read-only preflight OK; no orders sent.")
     for k, v in report.items():
         print(f"{k}: {v}")
-    print("LIVE KSL2 remains blocked; this does not validate order execution or stops.")
+    print("This does not validate order execution or stops. KSL2 live requires --enable-live.")
 
 if __name__ == "__main__":
     main()

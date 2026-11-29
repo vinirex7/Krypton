@@ -1,6 +1,13 @@
-# KSL2 — validation candidate, not a production release
+# KSL2 — piloto live autorizado com verificações na partida
 
-The live CLI lock remains in place. No real orders should be sent by KSL2 yet. The signal rules in strategy.py are unchanged.
+O usuário autorizou preparar a partida do piloto. O comando
+`python krypton.py live --exchange kraken --strategy KSL2 --enable-live`
+habilita a execução após verificar conta, permissões, contabilidade e dados fechados.
+A autorização é solicitada novamente em cada comando de partida, pelo argumento explícito.
+O início requer `general=FULL_ACCESS` e `transfer=NO_ACCESS`. HTTP 403 nessa consulta interrompe
+a partida antes de enviar ordens. O histórico do teste permanece no SQLite.
+Os testes de integração de ordens continuam pendentes. O código ainda pode apresentar falhas
+de execução e diferenças em relação ao backtest.
 
 - Initial capital is the actual positive USD cash in the dedicated, flat, fully available derivatives wallet. For the BRL 100 pilot the initial wallet must fit within BRL 100 converted at the BCB daily rate. The BRL limit applies only to first initialization. Subsequent entries use current reconciled USD equity, including net trading results and verified external flows. Persist initial USD, wallet/account identity, ledger cursor, unit count, flows, adjusted peak and return in SQLite. Do not delete or reset state; older pilot/demo state requires reviewed migration.
 - Size positions using actual current equity with original 1% LONG / 3% SHORT risk, drawdown tiers, exposure and margin filters. Gains compound above initial capital and losses reduce subsequent size. Net P&L in USD equals current equity minus initial equity minus deposits plus withdrawals. A restart preserves performance history and the ledger cursor. No automatic cash transfers.
@@ -9,5 +16,5 @@ The live CLI lock remains in place. No real orders should be sent by KSL2 yet. T
 - For now, external movements are supported automatically only in intervals bounded by flat snapshots with no other USD operational bookings or unrealized funding. Movements overlapping a position or trading/funding in the same sampled interval require manual reconciliation with equity at transfer time; the code does not guess or reset the drawdown. A full withdrawal requires reviewed handling. Do not trade manually. Keep USD collateral only. Account-log availability and actual wallet labels must be verified on the user's account; no production integration has been validated.
 - The candidate verifies protective order ID, side, quantity and trigger using an independent reduce-only open-orders snapshot. Preserve an adequate old stop; if no adequate stop exists, attempt a reduce-only close. Network failure can prevent both protection and closure.
 - Run python -m unittest discover -s tests -v. Offline tests cover allocation, compounding, protection, cash flows and ledger snapshots. No authenticated order or stop test is implied.
-- The production permissions endpoint returned 403 while account, positions, orders and leverage reads succeeded. Full trading permission remains unverified. Do not bypass the release gate.
-- Before release: verify actual ledger schema, stable snapshots and account identity; validate authenticated placement, partial fills, reduce-only protection, cancel/replace and recovery in an authorized demo or controlled integration environment; review fees and collateral; rerun tests. The candidate startup option is deliberately not wired to the live CLI. Run piloto_check.py with the live environment loaded to verify permissions, the ledger, capital, contract and public signal data. This diagnostic cannot send orders and does not release the CLI.
+- The production permissions endpoint returned 403 while account, positions, orders and leverage reads succeeded. Full trading permission remains unverified. A resposta 403 interrompe a partida.
+- Validações de integração pendentes: verify actual ledger schema, stable snapshots and account identity; validate authenticated placement, partial fills, reduce-only protection, cancel/replace and recovery in an authorized demo or controlled integration environment; review fees and collateral; rerun tests. A opção --enable-live conecta o comando de partida à contabilidade dinâmica e à confirmação das proteções. Run piloto_check.py with the live environment loaded to verify permissions, the ledger, capital, contract and public signal data. O diagnóstico não envia ordens.

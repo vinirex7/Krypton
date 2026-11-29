@@ -267,7 +267,14 @@ def startup(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=Fal
     if live_100_brl:
         if demo_100_brl or strategy != "KSL2" or not isinstance(api, KrakenClient):
             raise RuntimeError("Live budget requires Kraken KSL2")
+        permissions = api.request("GET", "/api/auth/v1/api-keys/v3/check",
+                                  private=True)["permissions"]
+        if permissions.get("general") != "FULL_ACCESS" or permissions.get("transfer") != "NO_ACCESS":
+            raise RuntimeError("KSL2 live requires Full Access trading and No Access withdrawals")
         configure_live_budget(api, state, pilot=True)
+        # Verify closed reference candles before entering the polling loop.
+        # Startup never submits an order.
+        api.market(api.now() // BAR * BAR)
     elif LIVE_BUDGET in state.data or LEGACY_KEY in state.data:
         raise RuntimeError("Production allocation cannot be reused in another mode")
     elif demo_100_brl:
@@ -282,10 +289,10 @@ PROTECTION_ERRORS = NETWORK_ERRORS + (ExchangeError,)
 CYCLE_ERRORS = PROTECTION_ERRORS + (ValueError,)
 
 
-def reconnect(api, state, strategy="KSO1316", demo_100_brl=False):
+def reconnect(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=False):
     while True:
         try:
-            return startup(api, state, strategy, demo_100_brl)
+            return startup(api, state, strategy, demo_100_brl, live_100_brl)
         except NETWORK_ERRORS as exc:
             LOG.warning("Waiting for exchange: %s", exc)
         except ExchangeError as exc:
@@ -300,9 +307,14 @@ def main():
     parser.add_argument("mode", choices=["signal","demo","live"], default="signal", nargs="?")
     parser.add_argument("--exchange", choices=["binance", "kraken"], default="binance")
     parser.add_argument("--strategy", choices=["KSO1316", "KSL1", "KSL2"], default="KSO1316")
+    parser.add_argument("--enable-live", action="store_true",
+                        help="Autoriza KSL2 live na Kraken, sujeita às verificações da conta")
     args = parser.parse_args()
-    if args.strategy != "KSO1316" and args.mode == "live":
-        parser.error(f"{args.strategy} em validação: use signal ou demo")
+    pilot_live = args.mode == "live" and args.exchange == "kraken" and args.strategy == "KSL2"
+    if args.enable_live and not pilot_live:
+        parser.error("--enable-live exige live --exchange kraken --strategy KSL2")
+    if args.strategy != "KSO1316" and args.mode == "live" and not (pilot_live and args.enable_live):
+        parser.error("KSL2 live exige Kraken e --enable-live. KSL1 está disponível em signal/demo.")
     kraken = args.exchange == "kraken"
     client = KrakenClient if kraken else Client
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -328,7 +340,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with closing(sqlite3.connect(root/(args.mode+".sqlite"))) as db:
             runner = reconnect(api, State(db), args.strategy,
-                               kraken and args.mode == "demo" and args.strategy == "KSL2")
+                               kraken and args.mode == "demo" and args.strategy == "KSL2",
+                               live_100_brl=pilot_live)
             while True:
                 try:
                     runner.tick()

@@ -2,6 +2,21 @@
 
 Robô de BTC perpétuo com execução na Binance USDⓈ-M ou na Kraken Derivatives. Usa candles de 4h do contrato e taxas de funding liquidadas. O comando padrão consulta o sinal usando dados públicos. A execução de ordens exige escolher `demo` ou `live` e configurar as credenciais correspondentes.
 
+## Partida autorizada da KSL2 live na Kraken
+
+```bash
+python krypton.py live --exchange kraken --strategy KSL2 --enable-live
+```
+
+Exige credenciais live carregadas, alavancagem fixa 2×, carteira USD dedicada e extrato conciliado.
+O primeiro início limita a banca ao equivalente a R$ 100. Cada nova entrada usa o patrimônio
+atualizado, com reinvestimento dos lucros e ajustes por depósitos e saques conciliados.
+O argumento habilita a tentativa de partida. A verificação de permissões deve retornar
+FULL_ACCESS para negociação e NO_ACCESS para transferências. Um HTTP 403 impede a partida.
+Os testes de ordens na corretora continuam pendentes. Nenhuma ordem foi enviada ao publicar este código.
+Para parar em primeiro plano use Control+C. Posições e proteções aceitas continuam na corretora.
+Preserve o SQLite para retomar a mesma estratégia.
+
 ## Teste inicial com R$ 100 na Kraken
 
 Com o Python e as dependências instalados, execute no diretório do projeto:
@@ -26,7 +41,7 @@ python krypton.py signal --exchange kraken --strategy KSL2
 python krypton.py demo --exchange kraken --strategy KSL2
 ```
 
-Para iniciar essa mesma variante automaticamente no Mac, o instalador aceita `python install_macos_demo.py --exchange kraken --strategy KSL2`. O modo demo requer as credenciais descritas abaixo. As variantes KSL estão em avaliação em sinal e demo. O padrão dos comandos antigos continua sendo KSO1316. Uma operação aberta deve ser retomada com a mesma estratégia. A identificação antiga K1316 continua válida para recuperar ordens já enviadas.
+Para iniciar essa mesma variante automaticamente no Mac, o instalador aceita `python install_macos_demo.py --exchange kraken --strategy KSL2`. O modo demo requer as credenciais descritas abaixo. A KSL1 permanece em sinal e demo. A KSL2 live exige a partida autorizada descrita acima. O padrão dos comandos antigos continua sendo KSO1316. Uma operação aberta deve ser retomada com a mesma estratégia. A identificação antiga K1316 continua válida para recuperar ordens já enviadas.
 
 `backtests_ksl.csv` contém os resultados por estratégia e período. As versões KSL foram comparadas no mesmo histórico já utilizado durante o desenvolvimento. A KSL2 foi definida após a avaliação da KSL1.
 
