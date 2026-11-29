@@ -15,6 +15,21 @@ class KrakenAPI(unittest.TestCase):
         self.api = KrakenClient("demo")
         self.api.request = Mock()
 
+    @patch("kraken_futures.urlopen")
+    def test_private_request_identifies_krypton_without_changing_signature(self, open_url):
+        api = KrakenClient("live", "public-key", "dGVzdA==")
+        response = open_url.return_value.__enter__.return_value
+        response.read.return_value = b'{"permissions":{"general":"FULL_ACCESS","transfer":"NO_ACCESS"}}'
+        path = "/api/auth/v1/api-keys/v3/check"
+        result = api.request("GET", path, private=True)
+        sent = open_url.call_args.args[0]
+        self.assertEqual(sent.get_header("User-agent"),
+                         "Krypton/1.0 (+https://github.com/vinirex7/Krypton)")
+        self.assertEqual(sent.get_header("Apikey"), "public-key")
+        self.assertEqual(sent.get_header("Authent"), signature("dGVzdA==", "", path))
+        self.assertEqual(sent.get_method(), "GET")
+        self.assertEqual(result["permissions"]["transfer"], "NO_ACCESS")
+
     def test_encoded_signature_matches_openssl(self):
         query = "orderType=mkt&symbol=PF_XBTUSD"
         expected = ("fuTJYDX8mttxEiqarUqFUXLAp6QLdv0N++GBTMKlYaEFJbQgswbSeNfkLu8Gj"

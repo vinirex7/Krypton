@@ -40,7 +40,8 @@ class KrakenClient:
 
     def request(self, method, path, *, private=False, **params):
         query = urlencode(params)
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json",
+                   "User-Agent": "Krypton/1.0 (+https://github.com/vinirex7/Krypton)"}
         if private:
             headers.update(APIKey=self.key, Authent=signature(self.secret, query, path))
         url = self.host + path
