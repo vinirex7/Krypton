@@ -1,4 +1,4 @@
-"""USD wallet accounting for KSL2, with an optional persisted pilot ceiling."""
+"""USD wallet accounting for KSL2, with an optional first-start pilot limit."""
 import os
 from decimal import Decimal as D
 
@@ -78,8 +78,13 @@ def configure_live_budget(api, state, pilot=False):
         record = state.data[KEY]
         if decimal(record["initial_usd"]) <= 0 or decimal(record["units"]) <= 0:
             raise RuntimeError("Invalid persistent live allocation")
-        if pilot and "pilot_max_usd" not in record:
+        if pilot and "pilot_brl_per_usd" not in record:
             raise RuntimeError("Existing state has no pilot allocation; do not reset it")
+        if "pilot_max_usd" in record:
+            # Only the old sizing ceiling is obsolete. Keep the ledger cursor,
+            # units, cumulative flows, initial capital and high-water mark.
+            del record["pilot_max_usd"]
+            state.save()
         return
     if state.data["trade"] or state.data["seen"] or D(state.data["peak"]):
         raise RuntimeError("New dedicated live state required")
@@ -99,12 +104,12 @@ def configure_live_budget(api, state, pilot=False):
         cap, rate, date = initial_budget()
         if cash > cap:
             raise RuntimeError("Dedicated USD wallet exceeds the initial BRL 100 pilot budget")
-        pilot_settings = {"pilot_max_usd": str(cash), "pilot_brl_per_usd": str(rate), "pilot_fx_date": date}
+        pilot_settings = {"pilot_brl_per_usd": str(rate), "pilot_fx_date": date}
     state.data[KEY] = {**pilot_settings, "initial_usd": str(cash), "account_uid": uid, "label": label,
                        "cursor": cursor, "cash": str(cash), "units": str(cash),
                        "last_amount": "0", "last_funding": "0",
                        "deposits_usd": "0", "withdrawals_usd": "0",
-                       "equity_usd": str(cash), "return": "0", "drawdown": "0"}
+                       "equity_usd": str(cash), "net_pnl_usd": "0", "return": "0", "drawdown": "0"}
     state.data["peak"] = str(cash)
     state.save()
 
@@ -129,6 +134,9 @@ def reconcile(record, peak, cash, funding, amount, equity, rows):
         kind = row["info"]
         if kind not in FLOWS | OPERATING:
             raise ValueError("Unsupported USD ledger event; reconcile before new entries")
+        if kind in FLOWS and any(decimal(row.get(field) or 0) != 0 for field in
+                                  ("fee", "liquidation_fee", "realized_pnl", "realized_funding")):
+            raise ValueError("Transfer includes operational amounts; reconcile before new entries")
         selected.append((kind, before, after))
     if running != cash:
         raise ValueError("USD ledger and wallet disagree; defer new entries")
@@ -155,6 +163,7 @@ def reconcile(record, peak, cash, funding, amount, equity, rows):
     updated.update(cash=str(cash), units=str(units), last_amount=str(amount),
                    last_funding=str(funding), deposits_usd=str(deposits),
                    withdrawals_usd=str(withdrawals), equity_usd=str(equity),
+                   net_pnl_usd=str(equity - decimal(record["initial_usd"]) - deposits + withdrawals),
                    **{"return": str(equity / units - 1), "drawdown": str(1 - equity / peak)})
     return updated, peak
 
@@ -167,9 +176,4 @@ def record_live_equity(api, state, amount, sale, bar):
     state.data[KEY] = updated
     state.data["peak"] = str(peak)
     state.save()
-    if "pilot_max_usd" in record:
-        if decimal(updated["deposits_usd"]) != 0:
-            raise ValueError("External deposit during pilot; review before any new entry")
-        trading_equity = min(equity, decimal(record["pilot_max_usd"]))
-        return trading_equity, peak * (trading_equity/equity), min(available, trading_equity)
     return equity, peak, available

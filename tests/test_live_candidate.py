@@ -52,7 +52,8 @@ class LiveBudgetTests(unittest.TestCase):
                 configure_live_budget(self.api, self.state)
 
     def assert_entry_size(self, wallet, available, module, expected):
-        configure_live_budget(self.api, self.state)
+        with patch("demo_budget.initial_budget", return_value=(D("18"), D("5.55"), "2026-11-27")):
+            configure_live_budget(self.api, self.state, pilot=True)
         self.snapshot.return_value = ("uid", 2, D(wallet), D(0), D(available),
                                       [row("futures trade", "17.51", wallet)])
         self.api.now.return_value = BAR + 1000
