@@ -267,7 +267,7 @@ def startup(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=Fal
     if live_100_brl:
         if demo_100_brl or strategy != "KSL2" or not isinstance(api, KrakenClient):
             raise RuntimeError("Live budget requires Kraken KSL2")
-        configure_live_budget(api, state)
+        configure_live_budget(api, state, pilot=True)
     elif LIVE_BUDGET in state.data or LEGACY_KEY in state.data:
         raise RuntimeError("Production allocation cannot be reused in another mode")
     elif demo_100_brl:

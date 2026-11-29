@@ -1,4 +1,4 @@
-"""USD wallet accounting for KSL2. Initial capital is recorded, never capped."""
+"""USD wallet accounting for KSL2, with an optional persisted pilot ceiling."""
 import os
 from decimal import Decimal as D
 
@@ -71,13 +71,15 @@ def snapshot(api, label, previous=None):
         raise ValueError("Ledger changed during wallet snapshot; retry")
     return uid, cursor, cash, funding, free, rows
 
-def configure_live_budget(api, state):
+def configure_live_budget(api, state, pilot=False):
     if "demo_100_brl" in state.data or LEGACY_KEY in state.data:
         raise RuntimeError("Old allocation requires reviewed migration; do not reset history")
     if KEY in state.data:
         record = state.data[KEY]
         if decimal(record["initial_usd"]) <= 0 or decimal(record["units"]) <= 0:
             raise RuntimeError("Invalid persistent live allocation")
+        if pilot and "pilot_max_usd" not in record:
+            raise RuntimeError("Existing state has no pilot allocation; do not reset it")
         return
     if state.data["trade"] or state.data["seen"] or D(state.data["peak"]):
         raise RuntimeError("New dedicated live state required")
@@ -91,7 +93,14 @@ def configure_live_budget(api, state):
         raise RuntimeError("Start with a positive fully available USD wallet")
     if api.position()[0] or api.open_orders():
         raise RuntimeError("Account changed during initial snapshot")
-    state.data[KEY] = {"initial_usd": str(cash), "account_uid": uid, "label": label,
+    pilot_settings = {}
+    if pilot:
+        from demo_budget import initial_budget
+        cap, rate, date = initial_budget()
+        if cash > cap:
+            raise RuntimeError("Dedicated USD wallet exceeds the initial BRL 100 pilot budget")
+        pilot_settings = {"pilot_max_usd": str(cash), "pilot_brl_per_usd": str(rate), "pilot_fx_date": date}
+    state.data[KEY] = {**pilot_settings, "initial_usd": str(cash), "account_uid": uid, "label": label,
                        "cursor": cursor, "cash": str(cash), "units": str(cash),
                        "last_amount": "0", "last_funding": "0",
                        "deposits_usd": "0", "withdrawals_usd": "0",
@@ -158,4 +167,9 @@ def record_live_equity(api, state, amount, sale, bar):
     state.data[KEY] = updated
     state.data["peak"] = str(peak)
     state.save()
+    if "pilot_max_usd" in record:
+        if decimal(updated["deposits_usd"]) != 0:
+            raise ValueError("External deposit during pilot; review before any new entry")
+        trading_equity = min(equity, decimal(record["pilot_max_usd"]))
+        return trading_equity, peak * (trading_equity/equity), min(available, trading_equity)
     return equity, peak, available
