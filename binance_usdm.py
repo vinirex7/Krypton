@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from exchange_errors import ExchangeError
+from exchange_errors import ExchangeError, request_context
 from strategy import BAR, D
 
 SYMBOL = "BTCUSDT"
@@ -41,16 +41,17 @@ class Client:
         if query:
             url += "?" + query
         req = Request(url, method=method, headers=headers)
-        try:
-            with urlopen(req, timeout=8) as response:
-                return json.load(response)
-        except HTTPError as error:
-            body = error.read()
+        with request_context("Binance", method, route):
             try:
-                info = json.loads(body)
-            except ValueError:
-                info = {}
-            raise BinanceError(error.code, info.get("code"), info.get("msg", "Request failed")) from None
+                with urlopen(req, timeout=8) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                body = error.read()
+                try:
+                    info = json.loads(body)
+                except ValueError:
+                    info = {}
+                raise BinanceError(error.code, info.get("code"), info.get("msg", "Request failed")) from None
 
     def now(self):
         server = int(self.request("GET", "/fapi/v1/time")["serverTime"])

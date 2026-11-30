@@ -330,20 +330,37 @@ def reconnect(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=F
 
 def run_cycles(runner):
     last_heartbeat = None
-    deferred = False
+    previous_end = None
+    failure_started = None
     while True:
+        started = time.time()
+        if previous_end is not None and started - previous_end >= 15:
+            LOG.warning("Intervalo de %.1fs entre ciclos. Confira o repouso ou uma pausa do sistema.",
+                        started - previous_end)
         try:
             runner.tick()
         except CYCLE_ERRORS as exc:
-            LOG.error("Ciclo adiado: %s", exc)
-            deferred = True
+            previous_end = time.time()
+            if failure_started is None:
+                failure_started = started
+            request = getattr(exc, "exchange_request", "etapa interna ou API sem identificação")
+            LOG.error("Ciclo adiado após %.1fs. %s. %s", previous_end - started, request, exc)
         else:
+            previous_end = time.time()
+            duration = previous_end - started
+            if duration >= 15:
+                LOG.warning("Ciclo demorado. A verificação levou %.1fs.", duration)
             now = time.monotonic()
-            if deferred or last_heartbeat is None or now - last_heartbeat >= HEARTBEAT_SECONDS:
-                LOG.info("Krypton rodando. Ciclo concluído%s.", " após falha" if deferred else "")
+            if failure_started is not None:
+                LOG.info("Krypton rodando. Ciclo concluído após falha. Intervalo de recuperação %.1fs.",
+                         previous_end - failure_started)
                 last_heartbeat = now
-            deferred = False
+                failure_started = None
+            elif last_heartbeat is None or now - last_heartbeat >= HEARTBEAT_SECONDS:
+                LOG.info("Krypton rodando. Ciclo concluído em %.1fs.", duration)
+                last_heartbeat = now
         time.sleep(3)
+
 
 
 def stop_on_sigterm(signum, _frame):

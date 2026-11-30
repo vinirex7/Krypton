@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from binance_usdm import Client as BinanceMarket
-from exchange_errors import ExchangeError
+from exchange_errors import ExchangeError, request_context
 from strategy import BAR, D
 
 CONTRACT = "PF_XBTUSD"
@@ -51,14 +51,15 @@ class KrakenClient:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         elif query:
             url += "?" + query
-        try:
-            with urlopen(Request(url, method=method, data=body, headers=headers), timeout=8) as res:
-                data = json.load(res, parse_float=D)
-        except HTTPError as exc:
-            raise error(exc.reason, exc.code) from None
-        if "error" in data or data.get("result", "success") != "success":
-            raise error(data.get("error", "unexpected response"))
-        return data
+        with request_context("Kraken", method, path):
+            try:
+                with urlopen(Request(url, method=method, data=body, headers=headers), timeout=8) as res:
+                    data = json.load(res, parse_float=D)
+            except HTTPError as exc:
+                raise error(exc.reason, exc.code) from None
+            if "error" in data or data.get("result", "success") != "success":
+                raise error(data.get("error", "unexpected response"))
+            return data
 
     def ticker(self):
         return self.request("GET", API + "tickers/" + CONTRACT)

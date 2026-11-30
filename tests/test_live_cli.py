@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import Mock, patch
 
-from exchange_errors import ExchangeError
+from exchange_errors import ExchangeError, request_context
 from kraken_futures import KrakenClient
 from krypton import State, main, reconnect, run_cycles, startup
 
@@ -40,17 +40,22 @@ class LiveCLI(unittest.TestCase):
         self.assertTrue(any("Krypton encerrado por erro" in line for line in logs.output))
 
     def test_heartbeat_reports_completed_cycles_and_recovery(self):
+        with patch("exchange_errors.monotonic", side_effect=[0, 8]):
+            with self.assertRaises(TimeoutError) as timeout:
+                with request_context("Binance", "GET", "/fapi/v1/klines"):
+                    raise TimeoutError("timeout")
         runner = Mock()
-        runner.tick.side_effect = [None, None, TimeoutError("timeout"), None, None, KeyboardInterrupt]
+        runner.tick.side_effect = [None, None, timeout.exception, None, None, KeyboardInterrupt]
         with patch("krypton.time.sleep"), patch("krypton.time.monotonic", side_effect=[0, 3, 9, 69]), \
-             self.assertLogs("Krypton") as logs, self.assertRaises(KeyboardInterrupt):
-            run_cycles(runner)
-        self.assertEqual([line.split("Krypton:")[1] for line in logs.output], [
-            "Krypton rodando. Ciclo concluído.",
-            "Ciclo adiado: timeout",
-            "Krypton rodando. Ciclo concluído após falha.",
-            "Krypton rodando. Ciclo concluído.",
-        ])
+             patch("krypton.time.time", side_effect=[0, 1, 4, 5, 8, 16, 100, 120, 180, 181, 184]), \
+             self.assertRaises(KeyboardInterrupt):
+            # Intercept the messages directly; logging itself also reads the wall clock.
+            with patch("krypton.LOG") as log:
+                run_cycles(runner)
+        self.assertEqual(log.error.call_args.args[1:],
+                         (8, "Binance GET /fapi/v1/klines (8.0s)", timeout.exception))
+        self.assertEqual([c.args[1] for c in log.warning.call_args_list], [84, 20, 60])
+        self.assertEqual(log.info.call_args_list[1].args[1], 112)
 
     @patch("krypton.KrakenClient")
     def test_missing_enable_flag_refuses_before_account_access(self, client):
