@@ -17,6 +17,13 @@ Os testes de ordens na corretora continuam pendentes. Nenhuma ordem foi enviada 
 Para parar em primeiro plano use Control+C. Posições e proteções aceitas continuam na corretora.
 Preserve o SQLite para retomar a mesma estratégia.
 
+O Terminal mostra o início, as decisões e o encerramento do processo. A mensagem
+“Krypton rodando” aparece após o primeiro ciclo concluído, a cada minuto com ciclos
+bem-sucedidos e após a recuperação de uma falha de comunicação. Uma decisão de
+enviar entrada é registrada antes da ordem. A execução e as proteções recebem
+mensagens separadas quando confirmadas. O encerramento é registrado no Control+C
+ou ao receber um pedido de parada do sistema.
+
 ## Teste inicial com R$ 100 na Kraken
 
 Com o Python e as dependências instalados, execute no diretório do projeto:

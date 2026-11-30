@@ -101,7 +101,10 @@ class Execution(unittest.TestCase):
         self.assertTrue(all(order["closePosition"] == "true" for order in orders[1:]))
 
     def test_native_bracket_and_no_duplicate(self):
-        self.bot.tick()
+        with self.assertLogs("Krypton") as logs:
+            self.bot.tick()
+        self.assertIn("Decisão: enviar entrada SHORT", logs.output[0])
+        self.assertIn("executada", logs.output[1])
         self.assertTrue(self.state.data["trade"]["confirmed"])
         bracket = [p for _,route,p in self.calls if route=="v1/algoOrder"]
         self.assertEqual([D(p["triggerPrice"]) for p in bracket],[105,94])
@@ -164,7 +167,9 @@ class Execution(unittest.TestCase):
 
     def test_skips_stale_entry_and_foreign_position(self):
         self.api.now.return_value = self.bar+60_000
-        self.bot.tick()
+        with self.assertLogs("Krypton") as logs:
+            self.bot.tick()
+        self.assertIn("janela de entrada encerrada", logs.output[0])
         self.assertEqual(self.state.data["seen"],self.bar)
         self.bot.market.assert_not_called()
         self.api.position.return_value = (D("-0.01"),D(100))

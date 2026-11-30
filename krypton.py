@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import sqlite3
 import time
 from contextlib import closing
@@ -23,6 +24,7 @@ from strategy import BAR, D, quantity, due, select_entry, exits, floor_step, ind
 
 LOG = logging.getLogger("Krypton")
 SHORT_PREFIXES = ("K1316-", "KSO1316-")
+HEARTBEAT_SECONDS = 60
 
 
 def num(x):
@@ -58,7 +60,8 @@ class Runner:
         return self.bars, self.stats
 
     def flatten(self, amount, reason):
-        LOG.warning("Closing existing position: %s", reason)
+        LOG.warning("Decisão: enviar ordem de encerramento para %s BTC. Motivo: %s",
+                    num(abs(amount)), reason)
         self.api.close_position(num(abs(amount)), long=amount > 0)
 
     def protect(self, trade, amount, sale, bar, orders):
@@ -70,7 +73,7 @@ class Runner:
             if self.state.data.get("timed_exit_bar") != bar:
                 self.state.data["timed_exit_bar"] = bar
                 self.state.save()
-            return self.flatten(amount, "time exit")
+            return self.flatten(amount, "prazo da posição atingido")
         stop, target = exits(trade["module"], sale, atr)
         # Install the initial exchange stop before fetching indicator history on restart.
         owned = [o for o in orders if o["clientAlgoId"].startswith(trade["id"]+"-")]
@@ -113,13 +116,17 @@ class Runner:
                                      and D(o["quantity"]) == abs(amount)]
                         if not confirmed:
                             raise RuntimeError("New protective order not independently confirmed")
+                    LOG.info("Proteção %s a %s para %s BTC (%s)",
+                             "stop" if kind == "STOP_MARKET" else "alvo",
+                             num(level), num(abs(amount)),
+                             "confirmada na corretora" if live_candidate else "solicitação aceita")
                 except (PROTECTION_ERRORS + (RuntimeError,)) as exc:
                     adequate = existing
                     if live_candidate:
                         adequate = [o for o in existing if o.get("side") == side
                                     and D(o["quantity"]) == abs(amount)]
                     if (isinstance(exc, ExchangeError) and exc.crossed) or (kind == "STOP_MARKET" and not adequate):
-                        self.flatten(amount, "protective trigger crossed or initial stop unconfirmed")
+                        self.flatten(amount, "gatilho ultrapassado ou stop inicial sem confirmação")
                     if live_candidate and isinstance(exc, RuntimeError):
                         # A deferred cycle reconciles the actual position before any new entry.
                         raise ValueError("Protective order verification deferred") from exc
@@ -191,11 +198,13 @@ class Runner:
                 trade["qty"] = num(filled)
             trade["confirmed"] = bool(filled)
             self.state.save()
+            if filled:
+                LOG.info("Entrada %s confirmada após conciliação: %s BTC", trade["id"], num(filled))
         if amount:
             if abs(amount) != D(trade["qty"]) and trade["confirmed"]:
                 if 0 < abs(amount) < D(trade["qty"]) and isinstance(self.api, KrakenClient):
                     # A market exit is IOC on Kraken. Finish reducing a partially closed short.
-                    self.flatten(amount, "remaining quantity after a reduction")
+                    self.flatten(amount, "quantidade restante após redução parcial")
                     return
                 raise RuntimeError("Unexpected BTC quantity; reconcile the dedicated account")
             self.protect(trade, amount, sale, bar, orders)
@@ -203,6 +212,8 @@ class Runner:
                 self.record_equity(amount, sale, bar)
                 state["seen"] = bar
                 self.state.save()
+                if state.get("timed_exit_bar") != bar:
+                    LOG.info("Decisão: manter posição de %s BTC nesta vela", num(abs(amount)))
             return
         if trade and trade["confirmed"] and now-trade["bar"] < 60_000 and not amount:
             # Position snapshots may lag a successful fill. Keep the native protection in place.
@@ -212,18 +223,24 @@ class Runner:
                 self.api.cancel(order)
             state["trade"] = None
             self.state.save()
+            if trade and trade["confirmed"]:
+                LOG.info("Posição %s encerrada. Corretora indica saldo de posição zero.", trade["id"])
         if state["seen"] == bar:
             return
         equity, peak, available = self.record_equity(amount, sale, bar)
-        if state.get("timed_exit_bar") == bar or now-bar > 30_000:
+        timed_exit = state.get("timed_exit_bar") == bar
+        if timed_exit or now-bar > 30_000:
             state["seen"] = bar
             self.state.save()
+            LOG.info("Decisão: pular entrada nesta vela (%s)",
+                     "saída por prazo nesta vela" if timed_exit else "janela de entrada encerrada")
             return
         _, stats = self.market(bar)
         choice = select_entry(stats, self.strategy)
         if not choice:
             state["seen"] = bar
             self.state.save()
+            LOG.info("Decisão: sem sinal de entrada nesta vela")
             return
         module, atr = choice
         if self.api.open_orders():
@@ -237,28 +254,37 @@ class Runner:
         step = max(D(market["stepSize"]), D(lot["stepSize"]))
         size = floor_step(min(size, available*D("1.99")/price, D(market["maxQty"]), D(lot["maxQty"])), step)
         state["seen"] = bar
-        if (size < max(D(market["minQty"]),D(lot["minQty"])) or
-                size*price < D(self.rules["MIN_NOTIONAL"]["notional"]) or
-                self.api.now() - bar > 30_000):
+        too_small = (size < max(D(market["minQty"]), D(lot["minQty"])) or
+                     size*price < D(self.rules["MIN_NOTIONAL"]["notional"]))
+        direction = "LONG" if long else "SHORT"
+        if too_small or self.api.now() - bar > 30_000:
             self.state.save()
+            LOG.info("Decisão: pular sinal %s (%s). Motivo: %s", direction, module,
+                     "ordem abaixo do mínimo" if too_small else "janela de entrada encerrada")
             return
         trade = {"id": (self.strategy + ("-L-" if long else "-") + str(bar)), "module": module, "atr": num(atr), "bar": bar,
                  "qty": num(size), "confirmed": False}
         state["trade"] = trade
         self.state.save()
+        LOG.info("Decisão: enviar entrada %s de %s BTC (%s)", direction, num(size), module)
         try:
             order = self.api.open_position(num(size), trade["id"], long=long)
         except ExchangeError as exc:
             if exc.rejected:
                 state["trade"] = None  # Explicit rejection. Keep this bar consumed.
                 self.state.save()
+                LOG.warning("Entrada %s rejeitada pela corretora", trade["id"])
             raise
         if order["status"] == "FILLED":
             trade["qty"] = order["executedQty"]
             trade["confirmed"] = True
             self.state.save()
+            LOG.info("Entrada %s executada: %s BTC a %s",
+                     trade["id"], order["executedQty"], order["avgPrice"])
             self.protect(trade, (1 if long else -1)*D(order["executedQty"]), D(order["avgPrice"]), bar, [])
-        LOG.info("Entry %s %s %s", trade["id"], module, order["status"])
+        else:
+            LOG.info("Entrada %s aguardando conciliação. Estado informado: %s",
+                     trade["id"], order["status"])
 
 
 def startup(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=False):
@@ -302,6 +328,28 @@ def reconnect(api, state, strategy="KSO1316", demo_100_brl=False, live_100_brl=F
         time.sleep(15)
 
 
+def run_cycles(runner):
+    last_heartbeat = None
+    deferred = False
+    while True:
+        try:
+            runner.tick()
+        except CYCLE_ERRORS as exc:
+            LOG.error("Ciclo adiado: %s", exc)
+            deferred = True
+        else:
+            now = time.monotonic()
+            if deferred or last_heartbeat is None or now - last_heartbeat >= HEARTBEAT_SECONDS:
+                LOG.info("Krypton rodando. Ciclo concluído%s.", " após falha" if deferred else "")
+                last_heartbeat = now
+            deferred = False
+        time.sleep(3)
+
+
+def stop_on_sigterm(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["signal","demo","live"], default="signal", nargs="?")
@@ -336,19 +384,24 @@ def main():
         root = root / "kraken"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     # One persistent state per dedicated account and environment, preserved on key rotation.
-    with (root/(args.mode+".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with closing(sqlite3.connect(root/(args.mode+".sqlite"))) as db:
-            runner = reconnect(api, State(db), args.strategy,
-                               kraken and args.mode == "demo" and args.strategy == "KSL2",
-                               live_100_brl=pilot_live)
-            while True:
-                try:
-                    runner.tick()
-                except CYCLE_ERRORS as exc:
-                    LOG.error("Cycle deferred: %s", exc)
-                time.sleep(3)
+    LOG.info("Krypton iniciando (%s, %s, %s)", args.mode, args.exchange, args.strategy)
+    try:
+        with (root/(args.mode+".lock")).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with closing(sqlite3.connect(root/(args.mode+".sqlite"))) as db:
+                runner = reconnect(api, State(db), args.strategy,
+                                   kraken and args.mode == "demo" and args.strategy == "KSL2",
+                                   live_100_brl=pilot_live)
+                LOG.info("Inicialização concluída. Monitorando o próximo ciclo.")
+                run_cycles(runner)
+    except (KeyboardInterrupt, SystemExit):
+        LOG.info("Krypton encerrado por solicitação de parada.")
+        raise
+    except Exception as exc:
+        LOG.error("Krypton encerrado por erro: %s", exc)
+        raise
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     main()

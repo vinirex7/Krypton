@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from exchange_errors import ExchangeError
 from kraken_futures import KrakenClient
-from krypton import State, main, reconnect, startup
+from krypton import State, main, reconnect, run_cycles, startup
 
 
 class LiveCLI(unittest.TestCase):
@@ -31,11 +31,26 @@ class LiveCLI(unittest.TestCase):
                                        "KRYPTON_KRAKEN_LIVE_SECRET":"local-secret"}), \
              patch("krypton.Path") as paths, patch("krypton.sqlite3.connect") as connect, \
              patch("krypton.State"), patch("krypton.reconnect", side_effect=RuntimeError("reached-live")) as start, \
-             patch("krypton.fcntl.flock"):
+             patch("krypton.fcntl.flock"), self.assertLogs("Krypton") as logs:
             with self.assertRaisesRegex(RuntimeError, "reached-live"):
                 main()
             self.assertTrue(start.call_args.kwargs["live_100_brl"])
             self.assertEqual(start.call_args.args[2:4], ("KSL2", False))
+        self.assertIn("Krypton iniciando", logs.output[0])
+        self.assertTrue(any("Krypton encerrado por erro" in line for line in logs.output))
+
+    def test_heartbeat_reports_completed_cycles_and_recovery(self):
+        runner = Mock()
+        runner.tick.side_effect = [None, None, TimeoutError("timeout"), None, None, KeyboardInterrupt]
+        with patch("krypton.time.sleep"), patch("krypton.time.monotonic", side_effect=[0, 3, 9, 69]), \
+             self.assertLogs("Krypton") as logs, self.assertRaises(KeyboardInterrupt):
+            run_cycles(runner)
+        self.assertEqual([line.split("Krypton:")[1] for line in logs.output], [
+            "Krypton rodando. Ciclo concluído.",
+            "Ciclo adiado: timeout",
+            "Krypton rodando. Ciclo concluído após falha.",
+            "Krypton rodando. Ciclo concluído.",
+        ])
 
     @patch("krypton.KrakenClient")
     def test_missing_enable_flag_refuses_before_account_access(self, client):
